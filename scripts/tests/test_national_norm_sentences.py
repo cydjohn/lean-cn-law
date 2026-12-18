@@ -12,6 +12,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from compile_national_norms import format_norm_expr
@@ -85,6 +86,7 @@ class InspectTests(unittest.TestCase):
 class NumberTests(unittest.TestCase):
     def test_equal_quantities(self):
         for left, right in (("百分之一百五十", "150%"), ("二十日", "20天"), ("三个月", "3个月"), ("两年", "2年"),
+                            ("1.5万元", "15000元"), ("千分之五", "0.5%"), ("万分之五", "0.05%"),
                             ("五万元", "50000元"), ("五个工作日", "5工作日"), ("三分之二", "3分之2"), ("十名", "10人")):
             with self.subTest(left=left):
                 self.assertEqual(tool.numbers(left), tool.numbers(right))
@@ -97,6 +99,7 @@ class NumberTests(unittest.TestCase):
 
     def test_ordinal_is_not_a_quantity(self):
         self.assertEqual(tool.numbers("善意第三人"), set())
+        self.assertEqual(tool.numbers("第十五日"), set())
 
     def test_fields_do_not_join_into_a_quantity(self):
         self.assertEqual(tool.numbers(tool.field_text([rule("甲", what="三", when="年")])), set())
@@ -132,6 +135,39 @@ class ReadTests(unittest.TestCase):
         for message, lines in cases.items():
             with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
                 self.read(*lines)
+
+    def test_rejects_wrong_paragraph_index_and_unknown_kind(self):
+        line = self.line(format_norm_expr(rule("甲")))
+        for bad in (line.replace("some 1", "some 0"), line.replace(".duty", ".bogus"),
+                    line.replace('"2"', '"02"'), line.replace('"2"', '"２"')):
+            with self.subTest(line=bad), self.assertRaises(ValueError):
+                self.read(bad)
+
+    def test_checked_sources_rejects_duplicate_identities_and_inconsistent_reports(self):
+        index = json.loads((tool.ROOT / "reports/national_300_skeleton_index.json").read_bytes())
+        coverage = json.loads((tool.ROOT / "reports/national_300_norm_coverage.json").read_bytes())
+        catalog = json.loads((tool.ROOT / "corpus/catalog/mirror_8cfb75c.json").read_bytes())
+        laws, sources = tool.checked_sources(index, coverage, catalog)
+        self.assertEqual(laws, index["statutes"])
+        self.assertEqual(sources, {row["path"]: row for row in catalog["instruments"]})
+
+        first, second = index["statutes"][:2]
+        first_id, second_id = first["law_id"], second["law_id"]
+        with patch.dict(first, law_id=second_id), patch.dict(second, law_id=first_id), \
+                self.assertRaises(ValueError):
+            tool.checked_sources(index, coverage, catalog)
+        totals = index["totals"]
+        cases = [
+            (second, field, first[field]) for field in ("law_id", "module", "mirror_path")
+        ] + [
+            (catalog["instruments"][1], "path", catalog["instruments"][0]["path"]),
+            (coverage, "as_of_date", "2000-01-01"),
+            (totals, "live_statutes", totals["live_statutes"] + 1),
+            (totals, "paragraphs", totals["paragraphs"] + 1),
+        ]
+        for row, field, value in cases:
+            with self.subTest(field=field), patch.dict(row, {field: value}), self.assertRaises(ValueError):
+                tool.checked_sources(index, coverage, catalog)
 
 
 class CommandTests(unittest.TestCase):
