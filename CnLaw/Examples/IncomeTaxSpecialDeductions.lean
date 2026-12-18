@@ -6,7 +6,7 @@ import CnLaw.Semantics.Economic.Taxation.IncomeTax
   第八条（每月 400 元、当年 3600 元）、第十一条（80000 元限额）、第十四条（每月 1000 元）、
   第十七条（每月 1500、1100、800 元）、第二十条（住房贷款利息与住房租金不得同时享受）
 - 《关于提高个人所得税有关专项附加扣除标准的通知》（国发〔2023〕13号，2023 年起实施）
-  第三条（独生子女每月 3000 元，非独生子女每人每月不超过 1500 元）
+  第一、二条（每个婴幼儿、子女每月 2000 元）、第三条（独生子女每月 3000 元，非独生子女每人每月不超过 1500 元）
 
 只核对单个申报人一个纳税年度的算术。扣除资格、城市档位、夫妻约定和跨年累计月数由调用方核定。
 -/
@@ -79,7 +79,54 @@ theorem valid_iff (d : SpecialAdditionalDeductions) :
   cases h : d.elderlyOnlyChild <;>
     simp [SpecialAdditionalDeductions.valid, elderlyMonthlyCapFen, h] <;> grind
 
-/-- 全部项目同时申报时逐项相加。住房贷款利息与住房租金只能取其一。 -/
+/-- 2023 年通知第一、二条。一方全额扣除每月 2000 元，双方各半时每人每月 1000 元。 -/
+def childrenFen (cs : List ChildDeduction) : Nat :=
+  (cs.map fun c => c.eligibleMonths * (if c.halfShare then 100_000 else 200_000)).sum
+
+private theorem children_total (cs : List ChildDeduction) (h : ∀ c ∈ cs, c.eligibleMonths ≤ 12) :
+    (cs.map ChildDeduction.annualFen).sum = childrenFen cs := by
+  unfold childrenFen
+  congr 1
+  apply List.map_congr_left
+  intro c hc
+  simp [ChildDeduction.annualFen, Nat.min_eq_left (h c hc)]
+
+/-- 任意合法申报的总额恰为各项法定金额之和，任意几项同时申报都不漏计、不重计。
+右侧独立列出每项标准，不引用模型的分项函数。 -/
+theorem total_of_valid (d : SpecialAdditionalDeductions) (h : d.valid = true) :
+    specialAdditionalTotalFen d =
+      childrenFen d.infantCare + childrenFen d.childEdu +
+      d.degreeEduMonths * 40_000 +
+      (if d.hasVocationalCert then 360_000 else 0) +
+      (if d.majorMedicalExcessFen ≤ 8_000_000 then d.majorMedicalExcessFen else 8_000_000) +
+      d.housingLoanMonths * 100_000 +
+      d.rentMonths * (match d.rentTier with
+        | .none => 0 | .tier1500 => 150_000 | .tier1100 => 110_000 | .tier800 => 80_000) +
+      d.elderlyMonths * (if d.elderlyOnlyChild then 300_000 else d.elderlyMonthlyFen) := by
+  obtain ⟨hi, hc, hd, hl, hr, he, hshare, honly, -⟩ := (valid_iff d).mp h
+  have hm : min d.majorMedicalExcessFen 8_000_000 =
+      if d.majorMedicalExcessFen ≤ 8_000_000 then d.majorMedicalExcessFen else 8_000_000 := by
+    split <;> omega
+  have hrent : rentDeductionMonthlyFen d.rentTier = (match d.rentTier with
+      | .none => 0 | .tier1500 => 150_000 | .tier1100 => 110_000 | .tier800 => 80_000) := by
+    cases d.rentTier <;> rfl
+  have helder : d.elderlyMonths * min d.elderlyMonthlyFen (elderlyMonthlyCapFen d.elderlyOnlyChild) =
+      d.elderlyMonths * (if d.elderlyOnlyChild then 300_000 else d.elderlyMonthlyFen) := by
+    cases hb : d.elderlyOnlyChild with
+    | false => simp [elderlyMonthlyCapFen, Nat.min_eq_left (hshare hb)]
+    | true =>
+      rcases Nat.eq_zero_or_pos d.elderlyMonths with hz | hp
+      · simp [hz]
+      · simp [elderlyMonthlyCapFen, (honly hb).2 hp]
+  simp only [specialAdditionalTotalFen, children_total _ hi, children_total _ hc,
+    Nat.min_eq_left hd, Nat.min_eq_left hl, Nat.min_eq_left hr, Nat.min_eq_left he, hm, hrent, helder]
+
+/-- 证书与租金同时申报的混合正控：3600 元加一个月 800 元。 -/
+theorem certificate_with_rent :
+    let d := { noDeductions with hasVocationalCert := true, rentTier := .tier800, rentMonths := 1 }
+    d.valid = true ∧ specialAdditionalTotalFen d = 440_000 := by decide
+
+/-- 除住房租金外各项同时申报的算例。住房贷款利息与住房租金只能取其一。 -/
 theorem combined_example :
     let d : SpecialAdditionalDeductions :=
       ⟨[⟨12, false⟩], [⟨12, true⟩], 12, true, 8_000_000, 12, .none, 0, true, 300_000, 12⟩
